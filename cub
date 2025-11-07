@@ -1,0 +1,148 @@
+#!/bin/sh
+# cub - Compile and Run C Scripts
+# Makes C files feel like executable scripts.
+
+set -eu
+
+# --- config ---
+
+CC="${CC:-gcc}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/cub"
+
+# --- state ---
+
+SKIP=0
+FORCE=0
+# VERBOSE=0
+CFLAGS=""
+CFLAGS_SKIP=1
+USE_STDIN=0
+
+# --- help funcs ---
+
+show_help() {
+    cat <<EOF
+Usage:
+    cub [cub options] [--] [compiler options] [--] source_file [program args...]
+
+Description:
+    cub lets you run C and files as if they were scripts. It compiles the
+    source once, caches the binary, and reuses it until the source changes.
+
+Examples:
+    cub hello.c
+    cat calc.c | cub - 1 + 1
+    cub -f hello.c # same as 'cub -f -- -- hello.c'
+    cub -f --- hello.c # same as 'cub -f -- -- hello.c'
+    cub -- -Wall -- fibonacci 20
+    cub -f -- -Wall -- calc.c 1 + 1 * 20
+    ./hello.c   # if file has "#!/usr/bin/env cub" at top
+
+Options:
+    -f, --force     Force recompilation even if cached binary exists
+    -s, --skip      Don't cache binary (temporary run)
+    -h, --help      Show this help and exit
+
+Environment:
+    CC              Compiler for C files (default: gcc)
+    XDG_CACHE_HOME  Override cache directory location (default: ~/.cache/cub)
+EOF
+    exit 0
+}
+
+error() {
+    echo "cub:error: $*" >&2
+    echo "Try '$0 -h' for help" >&2
+    exit 1
+}
+
+# --- parse cub flags ---
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -f|--force)   FORCE=1;   shift ;;
+        -s|--skip)    SKIP=1;    shift ;;
+        # -v|--verbose) VERBOSE=1; shift ;;
+        -h|--help)    show_help ;;
+        --)           CFLAGS_SKIP=0; shift; break ;;
+        ---)          shift; break ;;
+        *)            break ;;
+    esac
+done
+
+# --- parse compiler flags ---
+
+if [ "$CFLAGS_SKIP" -eq 0 ]; then
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --) shift; break ;;
+            *)  CFLAGS="$CFLAGS $1"; shift ;;
+        esac
+    done
+fi
+
+# --- determine source ---
+
+SRC="${1:-}"; shift 2>/dev/null || true
+
+if [ -z "${SRC:-}" ] || [ "$SRC" = "-" ]; then
+    USE_STDIN=1
+    SKIP=1  # stdin can't be cached
+    TMP_SRC=$(mktemp "/tmp/cub-stdin-XXXXXX.c")
+    cat > "$TMP_SRC"
+    SRC_ABS="$TMP_SRC"
+    trap 'rm -f "$TMP_SRC"' EXIT INT TERM
+else
+    USE_STDIN=0
+    [ -f "$SRC" ] || error "can't access '$SRC'"
+    SRC_ABS=$(realpath "$SRC")
+fi
+
+# --- choose filter ---
+
+if head -n1 "$SRC_ABS" | grep -q '^#!'; then
+    SOURCE_STREAM='tail -n +2'
+else
+    SOURCE_STREAM='cat'
+fi
+
+# --- prepare cache path ---
+
+if [ "$USE_STDIN" -eq 0 ]; then
+    HASH="$(sha256sum "$SRC_ABS" | sed "s|\(.\{6\}\)\(.\{6\}\).*|\1/\2|")"
+    BASENAME=$(basename "${SRC%.c}")
+    BIN="${CACHE_DIR}/${HASH}-${BASENAME}"
+    DIR="$(dirname "$BIN")"
+else
+    BASENAME="stdin"
+    BIN=$(mktemp "/tmp/${BASENAME}-bin-XXXXXX")
+    trap 'rm -f "$BIN"' EXIT INT TERM
+fi
+
+# --- skip? ---
+
+if [ "$SKIP" -eq 1 ]; then
+    BIN="$(mktemp "/tmp/${BASENAME}-XXXXXX")"
+    trap 'rm -f "$BIN"' EXIT INT TERM
+else
+    mkdir -p "$DIR"
+fi
+
+# --- compile? ---
+
+if [ "$USE_STDIN" -eq 1 ] || [ "$FORCE" -eq 1 ] \
+    || [ ! -x "$BIN" ] || [ "$SRC_ABS" -nt "$BIN" ]; then
+    $SOURCE_STREAM "$SRC_ABS" | $CC $CFLAGS -x c - -o "$BIN"
+fi
+
+echo "force: $FORCE"
+echo "flags: $CFLAGS"
+# --- run binary ---
+
+if [ "$SKIP" -eq 1 ]; then
+    "$BIN" "$@"
+    exit $?
+else
+    exec "$BIN" "$@"
+fi
+
