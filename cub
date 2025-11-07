@@ -111,7 +111,7 @@ fi
 if [ "$USE_STDIN" -eq 0 ]; then
     HASH="$(sha256sum "$SRC_ABS" | sed "s|\(.\{6\}\)\(.\{6\}\).*|\1/\2|")"
     BASENAME=$(basename "${SRC%.c}")
-    BIN="${CACHE_DIR}/${HASH}-${BASENAME}"
+    BIN="${CACHE_DIR}/${HASH}/${BASENAME}"
     DIR="$(dirname "$BIN")"
 else
     BASENAME="stdin"
@@ -135,8 +135,6 @@ if [ "$USE_STDIN" -eq 1 ] || [ "$FORCE" -eq 1 ] \
     $SOURCE_STREAM "$SRC_ABS" | $CC $CFLAGS -x c - -o "$BIN"
 fi
 
-echo "force: $FORCE"
-echo "flags: $CFLAGS"
 # --- run binary ---
 
 if [ "$SKIP" -eq 1 ]; then
